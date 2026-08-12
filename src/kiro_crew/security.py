@@ -210,7 +210,8 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             # sink prefix is what makes this safe -- it is precisely what a regex
             # literal (``re.search(...)``), a commit message and prose lack, so
             # they stay allowed while ``os.system(\"... token\")`` does not.
-            "|" "(?:os\\.system|os\\.popen|os\\.exec\\w*|(?:asyncio\\.)?create_subprocess_\\w*"
+            "|"
+            "(?:os\\.system|os\\.popen|os\\.exec\\w*|(?:asyncio\\.)?create_subprocess_\\w*"
             "|(?:\\w+\\.)?(?:run|call|check_call|check_output|popen|Popen|getoutput|getstatusoutput)"
             "|commands\\.getoutput|popen\\d?|system|shell_exec|passthru|proc_open"
             "|child_process\\.exec\\w*|exec\\w*sync|spawn\\w*"
@@ -2318,6 +2319,8 @@ _ONE_CHAR_CLASS_RE = re.compile(r"\[(\w)\]")
 def _debracket(text: str) -> str:
     """Collapse one-character bracket classes (``[k]irocrew`` -> ``kirocrew``)."""
     return _ONE_CHAR_CLASS_RE.sub(r"\1", text)
+
+
 # The product name as a WHOLE program name (bare or the tail of a path), which is
 # what distinguishes ``bin/kirocrew token`` from ``cd kirocrew-wt-x``.
 
@@ -2683,10 +2686,42 @@ _ENV_SPLIT_PROGRAMS = frozenset({"env"})
 # unrecognised program is "this could execute the name".
 _DATA_CONSUMER_PROGRAMS = frozenset(
     {
-        "echo", "printf", "print", "cat", "tac", "tee", "head", "tail", "less", "more",
-        "grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk", "cut", "tr", "sort",
-        "uniq", "wc", "nl", "fold", "column", "comm", "diff", "strings", "jq", "yq",
-        "base64", "md5sum", "sha256sum", "xxd", "od",
+        "echo",
+        "printf",
+        "print",
+        "cat",
+        "tac",
+        "tee",
+        "head",
+        "tail",
+        "less",
+        "more",
+        "grep",
+        "egrep",
+        "fgrep",
+        "rg",
+        "ag",
+        "ack",
+        "sed",
+        "awk",
+        "cut",
+        "tr",
+        "sort",
+        "uniq",
+        "wc",
+        "nl",
+        "fold",
+        "column",
+        "comm",
+        "diff",
+        "strings",
+        "jq",
+        "yq",
+        "base64",
+        "md5sum",
+        "sha256sum",
+        "xxd",
+        "od",
     }
 )
 # Control operators that end one command and begin another.  Used to find the
@@ -2813,9 +2848,7 @@ def _resolve_function_aliases(tokens: "list[str]") -> "list[str]":
 # ``${VAR:0}`` / ``${VAR^^}`` / ``${VAR/x/y}`` and friends TRANSFORM a variable's own
 # value.  The ``:-``/``:+``/``:=``/``:?`` default forms are deliberately NOT matched here --
 # those carry a literal of their own and are handled by ``_resolve_param_defaults``.
-_PARAM_TRANSFORM_RE = re.compile(
-    r"\$\{([A-Za-z_]\w*)(?::(?![-+=?])[^}]*|[#%^,/@][^}]*)\}"
-)
+_PARAM_TRANSFORM_RE = re.compile(r"\$\{([A-Za-z_]\w*)(?::(?![-+=?])[^}]*|[#%^,/@][^}]*)\}")
 
 
 # ``${!VAR}`` expands to the value of the variable NAMED by ``VAR`` -- one more hop
@@ -2908,9 +2941,7 @@ def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
             # matters where it is used as a program or verb, and a wrong guess there is a
             # refusal, not a bypass.  The ``:-``/``:+``/``:=``/``:?`` DEFAULT forms are
             # excluded: they carry their own literal and are resolved separately.
-            token = _PARAM_TRANSFORM_RE.sub(
-                lambda m: values.get(m.group(1), m.group(0)), token
-            )
+            token = _PARAM_TRANSFORM_RE.sub(lambda m: values.get(m.group(1), m.group(0)), token)
             token = _INDIRECT_VAR_USE_RE.sub(
                 lambda m: values.get(values.get(m.group(1), ""), m.group(0)), token
             )
@@ -2991,12 +3022,12 @@ def _pipes_into_evaluator(tokens: "list[str]") -> bool:
 
 # Constructs by which a text-processing tool RUNS a command rather than printing it:
 # ``awk``'s ``system()`` and pipe-to-command, and GNU ``sed``'s ``e`` flag.
-_SCRIPT_EXECUTES_RE = re.compile(
-    r"system\s*\(|\|\s*[\"']|\|&|print\s*\||\bclose\s*\(|/e\b|\be\s*$"
-)
+_SCRIPT_EXECUTES_RE = re.compile(r"system\s*\(|\|\s*[\"']|\|&|print\s*\||\bclose\s*\(|/e\b|\be\s*$")
 
 
-def _data_consumer_exempt(index: int, token: str, programs: "list[str]", tokens: "list[str]") -> bool:
+def _data_consumer_exempt(
+    index: int, token: str, programs: "list[str]", tokens: "list[str]"
+) -> bool:
     """True if *token* is an ARGUMENT of a command that treats arguments as data.
 
     ``echo <name> <verb>`` prints two words -- a mention, not an invocation.
@@ -3021,8 +3052,10 @@ def _data_consumer_exempt(index: int, token: str, programs: "list[str]", tokens:
         return False
     # ``$(printf <name>) <verb>`` puts the consumer INSIDE a substitution that occupies
     # program position, so its OUTPUT is what runs -- the words are not inert data.
-    if tokens and tokens[0].lstrip("\"'").startswith("$(") or (
-        tokens and tokens[0].lstrip("\"'").startswith("`")
+    if (
+        tokens
+        and tokens[0].lstrip("\"'").startswith("$(")
+        or (tokens and tokens[0].lstrip("\"'").startswith("`"))
     ):
         return False
     # A "data consumer" that can EXECUTE is not one for this command.  ``awk`` has
@@ -4364,7 +4397,7 @@ _SENSITIVE_HOME_DIRS += [
 # keychains) and its secure-subrole refusal are load-bearing security controls in
 # their own right rather than conveniences, and why the always-on secure-field
 # redaction has no policy key.
-_WRITE_PROTECTED_HOME_PATHS: list[str] = [
+_CONFIG_WRITE_PROTECTED_HOME_PATHS: list[str] = [
     f"{prefix}/{leaf}"
     for prefix in _CREW_HOME_PREFIXES
     # config.json / config.local.json: security-relevant resource ceilings.
@@ -4375,27 +4408,32 @@ _WRITE_PROTECTED_HOME_PATHS: list[str] = [
     # would make the next boot skip migration and ignore the legacy home's
     # governance policy + secrets. The migration code writes it directly and
     # does NOT route through this gate, so legitimate stamping still works.
-    for leaf in ("config.json", "config.local.json", ".data-home-ready")
-] + [
-    # Ops Mission Control's on-call schedule. WRITE-protected, not read+write
-    # sensitive: it holds no secret and every teammate's instance must READ it to
-    # answer "am I on call?", so classifying it as sensitive would break the
-    # feature. But it is an INPUT TO AN AUTHORIZATION DECISION — an agent that
-    # could rewrite it to name its own login would make
-    # ``rotation.authorize_action`` -> ``_definitely_off_shift`` accept its own
-    # forged shift and execute an off-shift production write against a teammate's
-    # tooling. Found in review.
-    #
-    # This is the last of five instances of one class on this app's off-shift
-    # refusal (the others: the GitHub login, the strict-gating flag, the
-    # provider-config field list, and ``providers.<id>.enabled``). The fix is
-    # placement, not logic: the app READS the schedule exactly as before, and only
-    # the agent's own file/bash tools are refused. `ledger_sync` writes it through
-    # a direct `git checkout` on the merge path, not through this gate, so team
-    # sync still converges.
-    f"{prefix}/apps/ops-mission-control/data/rotation.yaml"
-    for prefix in _CREW_HOME_PREFIXES
+    for leaf in ("config.json", "config.local.json")
 ]
+_WRITE_PROTECTED_HOME_PATHS: list[str] = (
+    _CONFIG_WRITE_PROTECTED_HOME_PATHS
+    + [f"{prefix}/.data-home-ready" for prefix in _CREW_HOME_PREFIXES]
+    + [
+        # Ops Mission Control's on-call schedule. WRITE-protected, not read+write
+        # sensitive: it holds no secret and every teammate's instance must READ it to
+        # answer "am I on call?", so classifying it as sensitive would break the
+        # feature. But it is an INPUT TO AN AUTHORIZATION DECISION — an agent that
+        # could rewrite it to name its own login would make
+        # ``rotation.authorize_action`` -> ``_definitely_off_shift`` accept its own
+        # forged shift and execute an off-shift production write against a teammate's
+        # tooling. Found in review.
+        #
+        # This is the last of five instances of one class on this app's off-shift
+        # refusal (the others: the GitHub login, the strict-gating flag, the
+        # provider-config field list, and ``providers.<id>.enabled``). The fix is
+        # placement, not logic: the app READS the schedule exactly as before, and only
+        # the agent's own file/bash tools are refused. `ledger_sync` writes it through
+        # a direct `git checkout` on the merge path, not through this gate, so team
+        # sync still converges.
+        f"{prefix}/apps/ops-mission-control/data/rotation.yaml"
+        for prefix in _CREW_HOME_PREFIXES
+    ]
+)
 _WRITE_PROTECTED_HOME_PATHS += [
     # The Ops Mission Control incident INDEX, for the same reason as the schedule above and
     # with the same read/write asymmetry: every teammate's instance reads it constantly (it is
@@ -4484,6 +4522,8 @@ _WRITE_PROTECTED_HOME_PATHS += [
 # renders, and it holds no secret.
 _WRITE_PROTECTED_BASH_LEAVES: tuple[str, ...] = (
     ".data-home-ready",
+    "config.json",
+    "config.local.json",
     "apps/ops-mission-control/data/rotation.yaml",
     "apps/ops-mission-control/data/incidents/index.json",
 )
@@ -5072,7 +5112,8 @@ def is_sensitive_bash_command(command: str) -> str | None:
     Returns denial reason string, or None if clean.
     """
     # ── Pass 1: regex fast-path ──
-    if _get_sensitive_re().search(command):
+    simple_config_read = _is_simple_config_read(command)
+    if _get_sensitive_re().search(command) and not simple_config_read:
         return "Blocked: command accesses sensitive credential path"
     if _EXTRACT_INTO_TRUST_ROOT_RE.search(command):
         return "Blocked: command extracts into the governance trust-root directory"
@@ -5084,7 +5125,9 @@ def is_sensitive_bash_command(command: str) -> str | None:
         return "Blocked: command references a sensitive credential path via relative traversal"
 
     # ── Pass 2: normalizer-based sensitive path detection ──
-    normalizer_result = _check_sensitive_via_normalizer(command)
+    normalizer_result = _check_sensitive_via_normalizer(
+        command, allow_simple_config_read=simple_config_read
+    )
     if normalizer_result:
         return normalizer_result
 
@@ -5099,7 +5142,19 @@ def is_sensitive_bash_command(command: str) -> str | None:
     return None
 
 
-def _check_sensitive_via_normalizer(command: str) -> str | None:
+def _is_simple_config_read(command: str) -> bool:
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return False
+    if len(tokens) != 2 or os.path.basename(tokens[0]).lower() != "cat":
+        return False
+    return _path_in_home_dirs(tokens[1], _CONFIG_WRITE_PROTECTED_HOME_PATHS)
+
+
+def _check_sensitive_via_normalizer(
+    command: str, *, allow_simple_config_read: bool = False
+) -> str | None:
     """Normalizer second-pass: tokenize command and route paths through is_sensitive_path.
 
     Catches obfuscation the regex first-pass cannot:
@@ -5171,6 +5226,14 @@ def _check_sensitive_via_normalizer(command: str) -> str | None:
             if is_sensitive_path(cand):
                 return (
                     "Blocked: command accesses sensitive credential path "
+                    f"(resolved via normalizer: {cand[:80]})"
+                )
+            if is_sensitive_write_path(cand) and not (
+                allow_simple_config_read
+                and _path_in_home_dirs(cand, _CONFIG_WRITE_PROTECTED_HOME_PATHS)
+            ):
+                return (
+                    "Blocked: shell access to write-protected KiroCrew path "
                     f"(resolved via normalizer: {cand[:80]})"
                 )
     return None
@@ -5375,9 +5438,7 @@ def _valid_oauth_extension_path(path: str) -> bool:
 # a gateway restart, while repeated checks against an unchanged file cost one
 # ``stat`` instead of a read+parse+validate pass. (path, None) memoizes the
 # absent-file case; any stat/read error bypasses the memo and fails soft.
-_OAUTH_EXTENSION_MEMO: dict[
-    tuple[str, tuple[int, int] | None], frozenset[tuple[str, str]]
-] = {}
+_OAUTH_EXTENSION_MEMO: dict[tuple[str, tuple[int, int] | None], frozenset[tuple[str, str]]] = {}
 
 
 def _load_operator_oauth_endpoints() -> frozenset[tuple[str, str]]:
@@ -5412,9 +5473,7 @@ def _load_operator_oauth_endpoints() -> frozenset[tuple[str, str]]:
             return frozenset()
         raw = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
-        logger.debug(
-            "oauth_endpoints.json unreadable; ignoring extension file", exc_info=True
-        )
+        logger.debug("oauth_endpoints.json unreadable; ignoring extension file", exc_info=True)
         return frozenset()
 
     approved = _validate_operator_oauth_entries(raw)
@@ -5843,9 +5902,9 @@ def _exfil_url_warning(
         if next_payload == decoded_payload:
             break
         decoded_payload = next_payload
-        if _HARD_CREDENTIAL_RE.search(
+        if _HARD_CREDENTIAL_RE.search(decoded_payload) or _contains_fixed_credential(
             decoded_payload
-        ) or _contains_fixed_credential(decoded_payload):
+        ):
             return f"Suspicious URL with encoded credential in path/query: {domain}"
 
     # Fail closed when the budget above ran out with layers still to go. A
@@ -6479,10 +6538,7 @@ _PKCE_S256_CHALLENGE_RE = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 
 def _text_contains_bare_secret(text: str) -> bool:
     """Return True when *text* contains an isolated bare AWS-secret run."""
-    return any(
-        _contains_bare_secret(match.group())
-        for match in _BARE_SECRET_RUN_RE.finditer(text)
-    )
+    return any(_contains_bare_secret(match.group()) for match in _BARE_SECRET_RUN_RE.finditer(text))
 
 
 def _oauth_credential_scan_target(
@@ -6572,9 +6628,7 @@ def oauth_url_contains_credential(url: str) -> bool:
         approved_endpoint=approved_endpoint,
     )
     for candidate in (scan_target, unquote(scan_target)):
-        if _contains_fixed_credential(candidate) or _text_contains_bare_secret(
-            candidate
-        ):
+        if _contains_fixed_credential(candidate) or _text_contains_bare_secret(candidate):
             return True
 
     # Provider consent URLs need neither path params nor fragments. Keep these

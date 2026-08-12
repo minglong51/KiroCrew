@@ -174,6 +174,29 @@ def _is_claude_backend(provider: Any) -> bool:
     return backend == "claude"
 
 
+def _is_codex_backend(provider: Any) -> bool:
+    """Return whether *provider* wraps the Codex ACP adapter."""
+    from kiro_crew.providers.acp import AcpProvider
+
+    if not isinstance(provider, AcpProvider):
+        return False
+    return getattr(provider.client, "backend", "") == "codex"
+
+
+def _is_external_acp_backend(provider: Any) -> bool:
+    """Return whether *provider* owns one standard-ACP process per session."""
+    return _is_claude_backend(provider) or _is_codex_backend(provider)
+
+
+def _provider_label(provider: Any) -> str:
+    """Return the provider id persisted with a live native session."""
+    if _is_claude_backend(provider):
+        return "claude_code"
+    if _is_codex_backend(provider):
+        return "codex_acp"
+    return "acp"
+
+
 def _provider_effectively_alive(provider: Any) -> bool:
     """Whether a session's provider should be treated as live (NOT stale).
 
@@ -878,7 +901,11 @@ class SessionManager:
         )
 
         # ── Warm Pool ──
-        self._pool_size: int = min(_MAX_POOL, max(0, cfg.session.pool_size))
+        self._pool_size: int = (
+            0
+            if cfg.agent.provider == "codex_acp"
+            else min(_MAX_POOL, max(0, cfg.session.pool_size))
+        )
         if cfg.session.pool_size > _MAX_POOL:
             logger.warning(
                 "pool_size %d exceeds max %d, clamping", cfg.session.pool_size, _MAX_POOL
@@ -1001,7 +1028,11 @@ class SessionManager:
             async with self._lock:
                 self._cfg = cfg
                 self._provider_factory = build_provider_factory(cfg)
-                self._pool_size = min(_MAX_POOL, max(0, cfg.session.pool_size))
+                self._pool_size = (
+                    0
+                    if cfg.agent.provider == "codex_acp"
+                    else min(_MAX_POOL, max(0, cfg.session.pool_size))
+                )
                 self._pool_agent = cfg.session.pool_agent or getattr(cfg.agent, "default_agent", "")
                 self._pool_cwd = default_project_dir()
                 while not self._warm_pool.empty():
@@ -2662,6 +2693,9 @@ class SessionManager:
                                 if _pool_model
                                 else _pool_model
                             )
+                        elif _is_codex_backend(provider):
+                            _switch_model = model
+                            _cmp_pool = _pool_model
                         else:
                             _switch_model = model_registry.to_acp_id(model)
                             _cmp_pool = (
@@ -2682,7 +2716,11 @@ class SessionManager:
                                 _advertised = advertised_model_ids(provider.available_models())
                             except Exception:  # pragma: no cover - defensive
                                 _advertised = []
-                            if _advertised and model_is_unusable(_switch_model, _advertised):
+                            if (
+                                not _is_codex_backend(provider)
+                                and _advertised
+                                and model_is_unusable(_switch_model, _advertised)
+                            ):
                                 logger.warning(
                                     "Pool post-claim: model %s is not available to this "
                                     "account; leaving the claimed process on %s",
@@ -2727,10 +2765,10 @@ class SessionManager:
             # build_session_replay on the first prompt (provider_switch_replay flag).
             _provider_switched = False
             if resume_sid:
-                is_cc_now = (
-                    ClaudeCodeProvider is not None and isinstance(provider, ClaudeCodeProvider)
-                ) or _is_claude_backend(provider)
-                current_provider = "claude_code" if is_cc_now else "acp"
+                is_standalone_cc = ClaudeCodeProvider is not None and isinstance(
+                    provider, ClaudeCodeProvider
+                )
+                current_provider = "claude_code" if is_standalone_cc else _provider_label(provider)
                 if detect_provider_switch(self._session_map, key, current_provider):
                     resume_sid = None
                     _provider_switched = True
@@ -2895,7 +2933,7 @@ class SessionManager:
                     _cwd_str = provider.cwd
                     if not is_stateless and isinstance(provider, AcpProvider):
                         sid = provider.client._session_id
-                        _prov_label = "claude_code" if _is_claude_backend(provider) else "acp"
+                        _prov_label = _provider_label(provider)
                         if sid:
                             self._session_map.set(key, sid, provider=_prov_label, cwd=_cwd_str)
                     elif (
@@ -3251,7 +3289,7 @@ class SessionManager:
         """
         try:
             session = self._sessions.get(key)
-            if session and _is_claude_backend(session.provider):
+            if session and _is_external_acp_backend(session.provider):
                 # session_map entry stays — claude SDK preserves the same
                 # session ID across the compact_boundary, no delete needed.
                 # The timeout wraps both semaphore acquisition and compact()
@@ -3544,6 +3582,9 @@ class SessionManager:
             self._compact_cooldown_until.pop(key, None)
         try:
             if session:
+                session_id = session.provider.session_id
+                if session_id:
+                    await session.provider.cleanup_session(session_id)
                 await session.provider.shutdown()
             # Reap any companion subagent runtime keyed by this parent (see remove()).
             await self.release_subagent_runtime(key)
@@ -3571,6 +3612,9 @@ class SessionManager:
             self._compact_cooldown_until.pop(key, None)
         try:
             if session:
+                session_id = session.provider.session_id
+                if session_id:
+                    await session.provider.cleanup_session(session_id)
                 await session.provider.shutdown()
             # Reap any companion subagent runtime keyed by this parent (see remove()).
             await self.release_subagent_runtime(key)
@@ -3775,7 +3819,7 @@ class SessionManager:
                         # on next startup doesn't see a missing entry, default
                         # to "acp", and falsely fire a switch for users still
                         # on claude_code.
-                        _prov_label = "claude_code" if _is_claude_backend(sess.provider) else "acp"
+                        _prov_label = _provider_label(sess.provider)
                         self._session_map.set(key, sid, provider=_prov_label, cwd=_cwd_str)
                 elif ClaudeCodeProvider is not None and isinstance(
                     sess.provider, ClaudeCodeProvider

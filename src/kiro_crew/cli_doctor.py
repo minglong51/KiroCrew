@@ -18,7 +18,7 @@ from pathlib import Path
 
 from kiro_crew import __version__ as _mc_version
 from kiro_crew import diagnostics, platform_compat, sandbox
-from kiro_crew.acp.client import KIRO_CLI_BIN
+from kiro_crew.acp.client import KIRO_CLI_BIN, _resolve_codex_acp_bin
 from kiro_crew.agent import AGENT_FILENAME
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config import KiroCrewConfig
@@ -377,14 +377,8 @@ def _doctor_trust_root() -> None:
         print(f"  trust root:  ⏹ {key_path} not created yet (the gateway writes it on first start)")
         return
     print(f"  ⚠ trust root: {key_path} is unreadable or shorter than 32 bytes.")
-    print(
-        "               Session identities go out unsigned, so sub-agent "
-        "dispatch and memory"
-    )
-    print(
-        "               writes are refused in sandboxed sessions. Restore the "
-        "key file, or"
-    )
+    print("               Session identities go out unsigned, so sub-agent " "dispatch and memory")
+    print("               writes are refused in sandboxed sessions. Restore the " "key file, or")
     print("               restart the gateway if another process relocated it.")
 
 
@@ -891,11 +885,19 @@ def _doctor(platform_boot_error: "Exception | None" = None, bundle: bool = False
 
     # ── Dependencies ──
     print("Dependencies")
-    # kiro-cli is THE agent backend for the public build. claude-agent-acp is
-    # only the dormant protocol seam (re-registered by an internal companion),
-    # so report it as optional and report kiro-cli as the backend.
-    kiro = shutil.which(KIRO_CLI_BIN)
-    if kiro:
+    try:
+        selected_provider = KiroCrewConfig.load().agent.provider
+    except Exception:
+        selected_provider = "acp"
+    codex_argv = _resolve_codex_acp_bin() if selected_provider == "codex_acp" else None
+    kiro = shutil.which(KIRO_CLI_BIN) if selected_provider == "acp" else None
+    if codex_argv:
+        print(f"  codex-acp:   ✅ {codex_argv[-1]}")
+    elif selected_provider == "codex_acp":
+        print("  codex-acp:   ❌ not found (the selected agent backend)")
+        print("               Set CODEX_ACP_BIN to the verified adapter executable")
+        issues.append("codex-acp")
+    elif kiro:
         print(f"  kiro-cli:    ✅ {kiro}")
         # Check login status — best-effort, never a hard failure
         try:
@@ -912,8 +914,9 @@ def _doctor(platform_boot_error: "Exception | None" = None, bundle: bool = False
         except Exception:
             print("  kiro login:  ⚠️  could not check")
     else:
-        print("  kiro-cli:    ⏭  not found (the agent backend)")
+        print("  kiro-cli:    ❌ not found (the selected agent backend)")
         print("               Install kiro-cli per its docs, then: kiro-cli login")
+        issues.append("kiro-cli")
 
     claude_acp = shutil.which(_CLAUDE_ACP_BIN)
     if claude_acp:
@@ -1138,9 +1141,7 @@ def _doctor(platform_boot_error: "Exception | None" = None, bundle: bool = False
         # tree would send them to reinstall a package they are deliberately not
         # loading from, while saying nothing about the dir that actually failed.
         _plat_dir = _platform_libs_dirname()
-        _absent = (
-            [] if _lib_path_override else verify_vendored_libs().get(_plat_dir or "", [])
-        )
+        _absent = [] if _lib_path_override else verify_vendored_libs().get(_plat_dir or "", [])
         if _absent:
             print(f"               Missing native libs for {_plat_dir}: {', '.join(_absent)}")
             print("               This install's vendored llama.cpp is incomplete (packaging")
@@ -1330,7 +1331,12 @@ def _doctor(platform_boot_error: "Exception | None" = None, bundle: bool = False
 
     # ── Connectivity ──
     print("\nConnectivity")
-    if kiro:
+    if selected_provider == "codex_acp":
+        if codex_argv:
+            print("  codex-acp:   ✅ adapter resolved (handshake occurs at first chat)")
+        else:
+            print("  codex-acp:   ❌ adapter unavailable")
+    elif kiro:
         kiro_result = subprocess.run(
             [KIRO_CLI_BIN, "--version"], capture_output=True, text=True, timeout=5
         )

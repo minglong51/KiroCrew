@@ -871,6 +871,10 @@ async def _fetch_usage_bg() -> None:
 
 async def api_sessions_usage(request: web.Request) -> web.Response:
     """GET /api/sessions/usage — cached kiro credit usage (background refresh)."""
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    if KiroCrewConfig.load().agent.provider == "codex_acp":
+        return web.json_response({"usage": {"available": False}})
     # Same browser-storm guard as api_models: the /usage scrape shells out to
     # `kiro-cli chat --no-interactive ... /usage`, which auto-opens a browser
     # login while signed out. This endpoint is polled every 30s by the top-bar

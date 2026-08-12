@@ -24,6 +24,7 @@ from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_CODEX,
     EVENT_COMPACTION_STATUS,
     STOP_REASON_CANCELLED,
     STOP_REASON_END_TURN,
@@ -34,6 +35,7 @@ from kiro_crew.constants import COMPACT_WAIT_TIMEOUT_SECS
 from kiro_crew.effort import (
     EFFORT_LEVELS,
     effort_settings_key,
+    is_valid_effort,
     model_supports_effort,
     resolve_effort_for_model,
 )
@@ -94,7 +96,9 @@ def _write_cli_overlay(work_dir: Path, model: str, effort: str) -> None:
             model_cfg.pop(other_key, None)
     model_defaults[model] = model_cfg
     existing["chat.modelDefaults"] = model_defaults
-    atomic_write(cli_json, json.dumps(existing, indent=2))  # atomic: readers never see a partial file (#426)
+    atomic_write(
+        cli_json, json.dumps(existing, indent=2)
+    )  # atomic: readers never see a partial file (#426)
 
 
 def _write_tool_search_overlay(work_dir: Path, enabled: bool) -> None:
@@ -140,7 +144,9 @@ def _write_tool_search_overlay(work_dir: Path, enabled: bool) -> None:
         # later build flips the global default on.
         existing.pop("toolSearch.minPct", None)
         existing.pop("toolSearch.minTokens", None)
-    atomic_write(cli_json, json.dumps(existing, indent=2))  # atomic: readers never see a partial file (#426)
+    atomic_write(
+        cli_json, json.dumps(existing, indent=2)
+    )  # atomic: readers never see a partial file (#426)
 
 
 def _clear_cli_overlay_effort(work_dir: Path, model: str) -> None:
@@ -245,6 +251,7 @@ class AcpProvider(LLMProvider):
         mcp_gateway_settings_mcp_json: str | Path | None = None,
         mcp_gateway_socket: str | Path | None = None,
         permission_mode: str | None = None,
+        session_mcp_servers: list[dict[str, Any]] | None = None,
     ) -> None:
         kwargs: dict[str, Any] = {
             "work_dir": work_dir,
@@ -261,6 +268,7 @@ class AcpProvider(LLMProvider):
             # kiro-cli path — fully inert; a companion-registered backend threads
             # it.
             "permission_mode": permission_mode,
+            "session_mcp_servers": session_mcp_servers,
         }
         if agent:
             kwargs["agent"] = agent
@@ -285,7 +293,7 @@ class AcpProvider(LLMProvider):
         # True/False = write the kiro settings overlay deterministically so the
         # KiroCrew toggle is authoritative over any global kiro setting.
         self._tool_search = tool_search
-        if not self.is_claude_backend:
+        if not self.is_external_backend:
             # Recover overlay-persisted levels (server-restart resilience) and
             # write the overlay BEFORE the first spawn so kiro-cli reads it on
             # session/new. Caller-provided overrides win — only fill gaps.
@@ -346,6 +354,16 @@ class AcpProvider(LLMProvider):
         return self._client.backend == ACP_BACKEND_CLAUDE
 
     @property
+    def is_codex_backend(self) -> bool:
+        """True when this provider talks to the public Codex ACP adapter."""
+        return self._client.backend == ACP_BACKEND_CODEX
+
+    @property
+    def is_external_backend(self) -> bool:
+        """True when the backend loads configuration from ACP session params."""
+        return self.is_claude_backend or self.is_codex_backend
+
+    @property
     def is_session_sharing_eligible(self) -> bool:
         """True when this provider can host multiplexed subagent sessions.
 
@@ -354,7 +372,7 @@ class AcpProvider(LLMProvider):
         Code backend uses AcpClient (one process per session) and is never
         eligible, so subagents fall back to the legacy per-process path.
         """
-        return not self.is_claude_backend
+        return not self.is_external_backend
 
     async def _start_kiro_runtime(self) -> None:
         """Spawn an AcpRuntime + session; time the kiro cold-start split.
@@ -763,6 +781,15 @@ class AcpProvider(LLMProvider):
         """
         return self._client.get_valid_effort_levels()
 
+    @property
+    def slash_commands(self) -> list[dict[str, str]]:
+        return self._client.slash_commands
+
+    @property
+    def effort_config_id(self) -> str:
+        """ACP config option id used by this backend for reasoning effort."""
+        return "reasoning_effort" if self.is_codex_backend else "effort"
+
     # ── Reasoning-effort control ─────────────────────────────────────
 
     def supports_effort(self) -> bool:
@@ -771,10 +798,35 @@ class AcpProvider(LLMProvider):
         Drives the dashboard effort dropdown: shown only when the active
         model is effort-capable (Opus/Sonnet), for both ACP backends.
         """
+        if self.is_codex_backend:
+            return bool(self._client.get_valid_effort_levels())
         return model_supports_effort(self._client._model)
+
+    def _effort_model_keys(self) -> list[str]:
+        keys: list[str] = []
+        if self.is_codex_backend:
+            for option in self._client.acp_config_options:
+                if isinstance(option, dict) and option.get("id") == "model":
+                    value = str(option.get("currentValue") or "").strip()
+                    if value:
+                        keys.append(value)
+                    break
+        served = self.served_model.rsplit("[", 1)[0].strip()
+        if served:
+            keys.append(served)
+        requested = str(self._client._model or "").strip()
+        if requested:
+            keys.append(requested)
+        return list(dict.fromkeys(keys))
 
     def _resolve_effort(self) -> str | None:
         """Resolve effort for the current model via the shared priority chain."""
+        if self.is_codex_backend:
+            for key in self._effort_model_keys():
+                level = self._effort_per_model.get(key)
+                if is_valid_effort(level):
+                    return level
+            return None
         return resolve_effort_for_model(
             self._client._model,
             slot_overrides=self._effort_per_model,
@@ -788,7 +840,7 @@ class AcpProvider(LLMProvider):
         the model is not effort-capable or no level resolves. Called before
         every (re)spawn so resume/restart keeps the same level.
         """
-        if self.is_claude_backend:
+        if self.is_external_backend:
             return
         model = self._client._model
         level = self._resolve_effort()
@@ -807,7 +859,7 @@ class AcpProvider(LLMProvider):
         when no toggle value was supplied (``self._tool_search is None``).
         Called before every (re)spawn so resume/restart keeps the same setting.
         """
-        if self.is_claude_backend or self._tool_search is None:
+        if self.is_external_backend or self._tool_search is None:
             return
         try:
             _write_tool_search_overlay(self._client._work_dir, self._tool_search)
@@ -819,8 +871,8 @@ class AcpProvider(LLMProvider):
         except Exception:
             logger.warning("ACP tool-search overlay write failed", exc_info=True)
 
-    async def _set_claude_effort(self, level: str) -> None:
-        """Push an effort level to the claude backend, stepping down on reject.
+    async def _set_external_effort(self, level: str) -> None:
+        """Push an effort level to a standard ACP backend, stepping down on reject.
 
         claude-agent-acp validates the value against the *current model's*
         ``supportedEffortLevels`` and throws ``Invalid value for config option
@@ -838,21 +890,22 @@ class AcpProvider(LLMProvider):
         the push entirely — there is nothing to set, and attempting it would
         spam errors and trigger a session reset on every turn.
         """
-        if not self._client.supports_config_option("effort"):
-            logger.debug("claude-agent-acp exposes no 'effort' config option; skipping effort push")
+        config_id = self.effort_config_id
+        if not self._client.supports_config_option(config_id):
+            logger.debug("ACP backend exposes no %r config option; skipping effort push", config_id)
             return
         # Descend from the requested level through lower levels (e.g.
         # max → xhigh → high). Never escalate above what was asked.
         try:
             start = EFFORT_LEVELS.index(level)
         except ValueError:
-            await self._client.set_config_option("effort", level)
+            await self._client.set_config_option(config_id, level)
             return
         ladder = [lvl for lvl in reversed(EFFORT_LEVELS[: start + 1])]
         last_exc: Exception | None = None
         for candidate in ladder:
             try:
-                await self._client.set_config_option("effort", candidate)
+                await self._client.set_config_option(config_id, candidate)
                 if candidate != level:
                     logger.info(
                         "CC effort %r unsupported by model %s — applied %r instead",
@@ -868,13 +921,16 @@ class AcpProvider(LLMProvider):
                     # nothing to set; skip silently rather than reset.
                     logger.debug("claude-agent-acp rejected 'effort' as unknown; skipping")
                     return
-                if "config option effort" not in msg:
+                if f"config option {config_id}" not in msg.lower():
                     raise  # not a value-rejection — a real failure
                 last_exc = exc
                 continue
         # Every candidate rejected (unexpected) — surface the last error.
         if last_exc is not None:
             raise last_exc
+
+    async def _set_claude_effort(self, level: str) -> None:
+        await self._set_external_effort(level)
 
     async def change_effort(self, level: str) -> bool:
         """Change effort live for the current model. Returns True on success.
@@ -885,15 +941,20 @@ class AcpProvider(LLMProvider):
         ``session/set_config_option``. Returns False when the current model
         does not support effort.
         """
-        model = self._client._model
-        if not model_supports_effort(model):
+        model = self._effort_model_keys()[0] if self.is_codex_backend else self._client._model
+        if not self.supports_effort():
             logger.info("change_effort skipped — model %s does not support effort", model)
             return False
         # Older claude-agent-acp builds advertise no 'effort' config option;
         # attempting to push would fail with 'Unknown config option' and reset
         # the session. Report unsupported so the dashboard leaves the UI as-is.
-        if self.is_claude_backend and not self._client.supports_config_option("effort"):
-            logger.info("change_effort skipped — claude-agent-acp build exposes no 'effort' option")
+        if self.is_external_backend and not self._client.supports_config_option(
+            self.effort_config_id
+        ):
+            logger.info(
+                "change_effort skipped — ACP backend exposes no %r option",
+                self.effort_config_id,
+            )
             return False
         # Accept any level the dynamic validation set knows about — ACP backends
         # can report levels beyond the canonical five (effort.py), and those are
@@ -913,15 +974,15 @@ class AcpProvider(LLMProvider):
         self._effort_per_model[model] = level
         self._apply_effort_overlay()
         try:
-            if self.is_claude_backend:
-                await self._set_claude_effort(level)
+            if self.is_external_backend:
+                await self._set_external_effort(level)
             else:
                 await self._client.send_command("/effort", args={"level": level})
         except Exception:
             # Roll back to the prior state before propagating to the caller.
             if _prev is None:
                 self._effort_per_model.pop(model, None)
-                if not self.is_claude_backend:
+                if not self.is_external_backend:
                     _clear_cli_overlay_effort(self._client._work_dir, model)
             else:
                 self._effort_per_model[model] = _prev
@@ -934,7 +995,7 @@ class AcpProvider(LLMProvider):
             "ACP effort live-changed: model=%s effort=%s backend=%s",
             model,
             level,
-            "claude" if self.is_claude_backend else "kiro",
+            self._client.backend or "kiro",
         )
         return True
 
@@ -955,11 +1016,12 @@ class AcpProvider(LLMProvider):
         Without this, the running session would silently keep its prior effort
         while the UI shows "default".
         """
-        model = self._client._model
-        if not model_supports_effort(model):
+        model = self._effort_model_keys()[0] if self.is_codex_backend else self._client._model
+        if not self.supports_effort():
             return False
-        self._effort_per_model.pop(model, None)
-        if self.is_claude_backend:
+        for key in self._effort_model_keys() or [model]:
+            self._effort_per_model.pop(key, None)
+        if self.is_external_backend:
             # No live "reset to default" — caller must reset the session.
             logger.info("ACP effort cleared (claude); session reset needed for default")
             return False
@@ -982,7 +1044,7 @@ class AcpProvider(LLMProvider):
         self._apply_effort_overlay()
         self._apply_tool_search_overlay()
 
-        if not self.is_claude_backend:
+        if not self.is_external_backend:
             # ── Kiro unified path: AcpRuntime + AcpSessionHandle ──
             # Spawn a runtime, create/resume a session, wrap in
             # AcpSessionProvider. One process hosts parent + all subagent
@@ -1005,13 +1067,13 @@ class AcpProvider(LLMProvider):
         must not break session start. The kiro backend already gets effort
         from the cli.json overlay at spawn, so this is a no-op there.
         """
-        if not self.is_claude_backend:
+        if not self.is_external_backend:
             return
         level = self._resolve_effort()
         if not level:
             return
         try:
-            await self._set_claude_effort(level)
+            await self._set_external_effort(level)
             logger.info("CC initial effort applied: model=%s effort=%s", self._client._model, level)
         except Exception:
             logger.warning(
@@ -1070,7 +1132,7 @@ class AcpProvider(LLMProvider):
         # /experiment, /hooks) flow through as conversational prompt text;
         # this is a softer failure mode than the previous -32601
         # "Method not found" hard error.
-        if self.is_claude_backend:
+        if self.is_external_backend:
             async for e in self._client.stream_events(command):
                 yield self._to_llm_event(e)
             return
@@ -1180,6 +1242,9 @@ class AcpProvider(LLMProvider):
         kiro's post-compaction metadata so the mid-turn path reports real
         numbers too — mirrors ``AcpSessionHandle.wait_for_compaction``.
         """
+        if self.is_external_backend:
+            self._client.last_prompt_stats.reset_after_compaction()
+            return {"type": "completed", "summary": ""}
         cached = getattr(self, "_compact_result", None)
         if cached is not None:
             self._compact_result = None
@@ -1265,6 +1330,10 @@ class AcpProvider(LLMProvider):
         """
         if not session_id:
             return
+        if self.is_codex_backend:
+            if self._client._session_id == session_id:
+                await self._client.delete_session()
+            return
         sessions_dir = kiro_sessions_dir()
         for suffix in (".json", ".jsonl"):
             target = sessions_dir / f"{session_id}{suffix}"
@@ -1285,3 +1354,7 @@ def is_claude_backend(provider: Any) -> bool:
     property without an isinstance gate.
     """
     return isinstance(provider, AcpProvider) and provider.is_claude_backend
+
+
+def is_external_backend(provider: Any) -> bool:
+    return isinstance(provider, AcpProvider) and provider.is_external_backend

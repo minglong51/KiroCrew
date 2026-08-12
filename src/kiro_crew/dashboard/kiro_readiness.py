@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from aiohttp import web
 
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
 
 _KIRO_NOT_READY_RESPONSE = {
@@ -103,6 +104,12 @@ async def reject_if_kiro_unverified(request: web.Request) -> web.Response | None
     stale ``ready=False`` here (it authorizes the history rewrite or the
     browser-opening spawn), and only these paths pay for the re-probe.
     """
+
+    try:
+        if KiroCrewConfig.load().agent.provider != "acp":
+            return None
+    except Exception:
+        pass
 
     if await kiro_verified_ready(_service(request)):
         return None

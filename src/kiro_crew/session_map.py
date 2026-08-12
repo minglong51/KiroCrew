@@ -431,7 +431,7 @@ class SessionMap:
         if not entry:
             return None
         sid = entry["sid"]
-        if entry.get("provider") == "claude_code":
+        if entry.get("provider") in {"claude_code", "codex_acp"}:
             return sid
         sessions_dir = _kiro_sessions_dir()
         if sid and (sessions_dir / f"{sid}.json").exists():
@@ -559,7 +559,7 @@ class SessionMap:
         stale: list[str] = []
         repaired = False
         for key, entry in self._data.items():
-            if entry.get("provider") == "claude_code":
+            if entry.get("provider") in {"claude_code", "codex_acp"} and entry.get("sid"):
                 continue
             sid = entry.get("sid")
             durable = _has_durable_flag(entry)
