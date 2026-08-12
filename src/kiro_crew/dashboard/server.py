@@ -1393,9 +1393,7 @@ async def _start_unix_site(runner: web.AppRunner, port: int) -> Path | None:
         logger.info("dashboard internal API also listening on unix socket %s", path)
         return path
     except Exception as exc:
-        logger.warning(
-            "dashboard unix socket unavailable (%s); internal API stays TCP-only", exc
-        )
+        logger.warning("dashboard unix socket unavailable (%s); internal API stays TCP-only", exc)
         return None
 
 
@@ -2361,7 +2359,7 @@ async def start_dashboard(
 
     app["kiro_prerequisite_service"] = await asyncio.to_thread(
         KiroPrerequisiteService,
-        assume_ready=assume_kiro_ready,
+        assume_ready=assume_kiro_ready or KiroCrewConfig.load().agent.provider != "acp",
     )
     state.kiro_prerequisite_service = app["kiro_prerequisite_service"]
     # Probe Kiro readiness during boot rather than on the dashboard's first
@@ -3944,7 +3942,7 @@ async def start_api_server(
 
     app["kiro_prerequisite_service"] = await asyncio.to_thread(
         KiroPrerequisiteService,
-        assume_ready=assume_kiro_ready,
+        assume_ready=assume_kiro_ready or KiroCrewConfig.load().agent.provider != "acp",
     )
     state.kiro_prerequisite_service = app["kiro_prerequisite_service"]
     # Probe Kiro readiness during boot rather than on the dashboard's first

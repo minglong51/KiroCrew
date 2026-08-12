@@ -984,7 +984,11 @@ class AgentConfig:
     )
     provider: str = field(
         default="acp",
-        metadata=_meta("Provider", "LLM provider backend (KiroACP / kiro-cli).", enum=["acp"]),
+        metadata=_meta(
+            "Provider",
+            "LLM provider backend (KiroACP / kiro-cli or Codex ACP).",
+            enum=["acp", "codex_acp"],
+        ),
     )
     default_agent: str = field(
         default="",
@@ -2925,9 +2929,7 @@ class SessionSummaryConfig:
             logger.warning("min_user_turns %d < 1, using 1", self.min_user_turns)
             object.__setattr__(self, "min_user_turns", 1)
         if self.regenerate_after_turns < 1:
-            logger.warning(
-                "regenerate_after_turns %d < 1, using 1", self.regenerate_after_turns
-            )
+            logger.warning("regenerate_after_turns %d < 1, using 1", self.regenerate_after_turns)
             object.__setattr__(self, "regenerate_after_turns", 1)
         if self.max_intents < 1:
             logger.warning("max_intents %d < 1, using 1", self.max_intents)
@@ -6037,16 +6039,15 @@ class KiroCrewConfig:
             ),
             session_summary=SessionSummaryConfig(
                 enabled=bool(session_summary_data.get("enabled", False)),
-                min_user_turns=_safe_int(
-                    session_summary_data.get("min_user_turns", 2), 2),
+                min_user_turns=_safe_int(session_summary_data.get("min_user_turns", 2), 2),
                 regenerate_after_turns=_safe_int(
-                    session_summary_data.get("regenerate_after_turns", 1), 1),
-                max_intents=_safe_int(
-                    session_summary_data.get("max_intents", 8), 8),
-                max_constraints=_safe_int(
-                    session_summary_data.get("max_constraints", 5), 5),
+                    session_summary_data.get("regenerate_after_turns", 1), 1
+                ),
+                max_intents=_safe_int(session_summary_data.get("max_intents", 8), 8),
+                max_constraints=_safe_int(session_summary_data.get("max_constraints", 5), 5),
                 assistant_excerpt_chars=_safe_int(
-                    session_summary_data.get("assistant_excerpt_chars", 400), 400),
+                    session_summary_data.get("assistant_excerpt_chars", 400), 400
+                ),
             ),
             slack_channels={
                 ch_id: ChannelConfig.from_dict(ch_data)
@@ -6321,10 +6322,12 @@ class KiroCrewConfig:
     def create_provider_factory(self) -> Callable:
         """Return a factory that creates LLMProvider instances from config.
 
-        KiroCrew is KiroACP-only: the sole provider is the ACP adapter driving
-        the kiro-cli backend. The factory accepts an optional ``session_key`` to
+        The ACP provider drives either Kiro CLI or the Codex ACP adapter. The
+        factory accepts an optional ``session_key`` to
         create a per-session subdirectory under ``workspace_root()``.
         """
+        from kiro_crew.acp.types import ACP_BACKEND_CODEX
+        from kiro_crew.agent import acp_session_mcp_servers
         from kiro_crew.providers.acp import (
             AcpProvider,  # circular: acp -> client -> session -> config.loader
         )
@@ -6403,7 +6406,9 @@ class KiroCrewConfig:
             # …) are DISTINCT real kiro models and must pass through unchanged,
             # not get folded to Sonnet the way the claude_code path downgrades
             # them (the claude backend has no Haiku).
-            m = model_registry.to_acp_id(m) if m else m
+            backend = ACP_BACKEND_CODEX if self.agent.provider == "codex_acp" else ""
+            if not backend:
+                m = model_registry.to_acp_id(m) if m else m
             # Thread the slot's effort into a per-model override so the kiro
             # cli.json overlay is written from it at spawn — without this, a
             # kiro cold start (or the handler's reset-then-respawn) would only
@@ -6419,7 +6424,12 @@ class KiroCrewConfig:
             else:
                 base_effort = default_effort
             _eff = reasoning_effort_override or base_effort
-            if m and _eff and is_valid_effort(_eff) and model_supports_effort(m):
+            if (
+                m
+                and _eff
+                and is_valid_effort(_eff)
+                and (backend == ACP_BACKEND_CODEX or model_supports_effort(m))
+            ):
                 _eff_per_model[m] = _eff
             return AcpProvider(
                 work_dir=wdir,
@@ -6434,6 +6444,10 @@ class KiroCrewConfig:
                 mcp_gateway_overlay=_gw_overlay,
                 mcp_gateway_settings_mcp_json=_gw_settings,
                 mcp_gateway_socket=_gw_socket,
+                acp_backend=backend,
+                session_mcp_servers=(
+                    acp_session_mcp_servers(agent or "kirocrew") if backend else None
+                ),
             )
 
         return _acp

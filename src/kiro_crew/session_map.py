@@ -248,7 +248,7 @@ class SessionMap:
         if not entry:
             return None
         sid = entry["sid"]
-        if entry.get("provider") == "claude_code":
+        if entry.get("provider") in {"claude_code", "codex_acp"}:
             return sid
         sessions_dir = _kiro_sessions_dir()
         if sid and (sessions_dir / f"{sid}.json").exists():
@@ -353,7 +353,7 @@ class SessionMap:
         stale = [
             k
             for k, entry in self._data.items()
-            if entry.get("provider") != "claude_code"
+            if entry.get("provider") not in {"claude_code", "codex_acp"}
             and (
                 (entry.get("sid") and not (sessions_dir / f"{entry['sid']}.json").exists())
                 or (

@@ -425,6 +425,9 @@ def provider_last_turn_usage(provider: Any) -> TurnUsage:
     """
     try:
         inner = getattr(provider, "_client", None) or getattr(provider, "_handle", None)
+        usage = getattr(inner, "last_turn_usage", None) if inner is not None else None
+        if isinstance(usage, TurnUsage):
+            return usage
         stats = getattr(inner, "last_prompt_stats", None) if inner is not None else None
         if stats is not None:
             return TurnUsage(credits=float(getattr(stats, "credits", 0.0) or 0.0))

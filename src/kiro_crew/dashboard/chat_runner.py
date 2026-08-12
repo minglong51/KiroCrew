@@ -170,7 +170,7 @@ from kiro_crew.messaging.link import SLACK_NAMESPACE, telemetry_channel_of
 from kiro_crew.messaging.renderer import chunk_text
 from kiro_crew.metrics.provider import get_recorder
 from kiro_crew.platform import redact_via_context
-from kiro_crew.providers.acp import is_claude_backend
+from kiro_crew.providers.acp import is_external_backend
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
@@ -562,9 +562,9 @@ def _pinned_model_withheld(client: Any, model: str, provider: str) -> bool:
     (or a provider with no getter) leaves the pin alone: entitlement unknown is
     not entitlement denied.
     """
-    if not model or model == "auto" or provider == "claude_code":
+    if not model or model == "auto" or provider in {"claude_code", "codex_acp"}:
         return False
-    if getattr(client, "is_claude_backend", False):
+    if getattr(client, "is_external_backend", False):
         return False
     getter = getattr(client, "available_models", None)
     if not callable(getter):
@@ -3417,8 +3417,13 @@ async def _run_chat(
 
     # ── Slash commands: detect early, before session acquisition ──
     first_word = message.split()[0] if message.strip() else ""
-    _is_cc_provider = KiroCrewConfig.load().agent.provider == "claude_code"
-    is_slash = (first_word.startswith("/") and _is_cc_provider) or first_word in _SLASH_COMMANDS
+    _is_external_provider = KiroCrewConfig.load().agent.provider in {
+        "claude_code",
+        "codex_acp",
+    }
+    is_slash = (
+        first_word.startswith("/") and _is_external_provider
+    ) or first_word in _SLASH_COMMANDS
 
     # Block dangerous/local-only commands before acquiring a session
     if first_word in _BLOCKED_SLASH_COMMANDS:
@@ -5888,7 +5893,12 @@ async def _run_chat(
             # summary (e.g. via EVENT_COMPLETE payload growing a `summary`
             # field), pipe it through redact_credentials + redact_exfiltration_urls
             # before interpolation — matching the kiro-cli path below.
-            if is_claude_backend(client):
+            if is_external_backend(client):
+                inner = getattr(client, "client", None) or getattr(client, "_client", None)
+                stats = getattr(inner, "last_prompt_stats", None)
+                if stats is not None:
+                    stats.reset_after_compaction()
+                state.sessions.mark_needs_reinjection(session_key)
                 msg = "✅ Conversation compacted."
                 _append_compaction_notice(state, slot, msg)
                 state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
